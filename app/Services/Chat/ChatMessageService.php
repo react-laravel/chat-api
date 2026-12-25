@@ -32,6 +32,8 @@ class ChatMessageService
 
     const MAX_PAGE_SIZE = 100;
 
+    private const MENTION_TOKEN = '@(?:"([^"\r\n<>]+)"|([\p{L}\p{N}_.-]+))';
+
     /**
      * Validate and sanitize message before processing
      */
@@ -82,13 +84,10 @@ class ChatMessageService
      */
     public function processMentions(string $message): array
     {
-        // Match ASCII and Unicode usernames while keeping the first-seen order.
-        $pattern = '/@([\p{L}\p{N}_.-]+)/u';
-
-        if (preg_match_all($pattern, $message, $matches)) {
-            $orderedUsernames = collect($matches[1])
-                ->map(fn (string $username) => $this->normalizeUsername($username))
-                ->filter()
+        if (preg_match_all('/'.self::MENTION_TOKEN.'/u', $message, $matches, PREG_SET_ORDER)) {
+            $orderedUsernames = collect($matches)
+                ->map(fn (array $match) => $this->normalizeUsername($match[2] ?? $match[1]))
+                ->filter(fn (string $name) => $name !== '')
                 ->unique()
                 ->values();
 
@@ -128,14 +127,6 @@ class ChatMessageService
      */
     public function formatMessage(string $message, array $mentions = []): string
     {
-        // Process mentions - wrap with special tags for frontend highlighting
-        foreach ($mentions as $mention) {
-            $pattern = '/@'.preg_quote($mention['username'], '/').'/iu';
-            $replacement = '<mention data-user-id="'.$mention['user_id'].'">@'.$mention['username'].'</mention>';
-            $message = preg_replace($pattern, $replacement, $message);
-        }
-
-        // Convert common text emoticons to emojis
         $emoticons = [
             ':)' => '😊',
             ':(' => '😢',
@@ -153,11 +144,25 @@ class ChatMessageService
             ':x:' => '❌',
         ];
 
-        foreach ($emoticons as $text => $emoji) {
-            $message = str_replace($text, $emoji, $message);
-        }
+        $mentionsByName = collect($mentions)->keyBy(fn (array $mention) => $this->normalizeUsername($mention['username']));
+        $emoticonTokens = array_map(fn (string $token) => preg_quote($token, '/'), array_keys($emoticons));
+        $pattern = '/'.self::MENTION_TOKEN.'|'.implode('|', $emoticonTokens).'/u';
 
-        return $message;
+        // Match each input token once so a replacement cannot alter another user's name.
+        return preg_replace_callback($pattern, function (array $match) use ($mentionsByName, $emoticons) {
+            if (isset($emoticons[$match[0]])) {
+                return $emoticons[$match[0]];
+            }
+
+            $mention = $mentionsByName->get($this->normalizeUsername($match[2] ?? $match[1]));
+            if ($mention === null) {
+                return $match[0];
+            }
+
+            $label = isset($match[2]) ? '@'.$mention['username'] : '@"'.$mention['username'].'"';
+
+            return '<mention data-user-id="'.$mention['user_id'].'">'.$label.'</mention>';
+        }, $message);
     }
 
     /**

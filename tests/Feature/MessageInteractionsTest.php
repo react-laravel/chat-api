@@ -59,6 +59,29 @@ class MessageInteractionsTest extends TestCase
         $this->postJson($this->endpoint(), ['message' => 'Reply', 'reply_to_id' => $deleted->id])->assertUnprocessable();
     }
 
+    public function test_sending_and_editing_resolve_complete_mentions_including_quoted_names(): void
+    {
+        $ann = User::factory()->create(['name' => 'Ann']);
+        $anna = User::factory()->create(['name' => 'Anna']);
+        $displayName = User::factory()->create(['name' => 'Ann Lee :D']);
+        $annTag = '<mention data-user-id="'.$ann->id.'">@Ann</mention>';
+        $annaTag = '<mention data-user-id="'.$anna->id.'">@Anna</mention>';
+        $quotedTag = '<mention data-user-id="'.$displayName->id.'">@"Ann Lee :D"</mention>';
+
+        $sent = $this->postJson($this->endpoint(), ['message' => '@Ann @anna @Annette @"Ann Lee :D" :) @ANN'])
+            ->assertCreated()
+            ->assertJsonPath('data.data.message', "$annTag $annaTag @Annette $quotedTag 😊 $annTag")
+            ->assertJsonCount(3, 'data.mentions')
+            ->assertJsonPath('data.mentions.0.user_id', $ann->id)
+            ->assertJsonPath('data.mentions.1.user_id', $anna->id)
+            ->assertJsonPath('data.mentions.2.user_id', $displayName->id);
+
+        $edited = "$quotedTag $annaTag $annTag";
+        $this->patchJson($this->endpoint('/'.$sent->json('data.data.id')), ['message' => '@"Ann Lee :D" @Anna @Ann'])
+            ->assertOk()->assertJsonPath('data.data.message', $edited);
+        $this->getJson($this->endpoint())->assertOk()->assertJsonPath('data.0.message', $edited);
+    }
+
     public function test_deleted_reply_targets_do_not_expose_original_content(): void
     {
         $original = $this->message(['message' => 'Removed content']);
